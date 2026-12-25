@@ -125,6 +125,20 @@ Open your transactions with `PDO::beginTransaction()`. Before PHP 8.4 PDO does
 not see a transaction begun with a raw `BEGIN` statement on SQLite, and
 neither do the storages.
 
+### The PDO object inside a framework
+
+Give the storage the `\PDO` object of the connection your code writes
+through: `$connection->getNativeConnection()` in Doctrine DBAL,
+`DB::connection()->getPdo()` in Laravel. A storage on another connection keeps working, but outside any transaction the application has open.
+
+The storage keeps the object it was constructed with, and a framework replaces
+that object when it reconnects — Laravel after a lost connection, Doctrine DBAL
+after `close()`. A storage built before the reconnect then holds a connection
+the framework no longer uses. In a short request this does not come up. In a
+long-lived process — a queue worker, Octane, RoadRunner — do not keep the
+storage as a singleton: build it per job or per request (`scoped()` in
+Laravel's container), from the PDO object the connection holds at that moment.
+
 ### Cleaning up
 
 Nothing is deleted on its own. Call both on a schedule:
