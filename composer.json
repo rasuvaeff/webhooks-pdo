@@ -28,7 +28,7 @@
         "php": "8.3 - 8.6",
         "ext-pdo": "*",
         "psr/clock": "^1.0",
-        "rasuvaeff/webhooks": "^0.1"
+        "rasuvaeff/webhooks": "^1.0"
     },
     "require-dev": {
         "ext-pdo_sqlite": "*",
@@ -38,7 +38,7 @@
         "maglnet/composer-require-checker": "^4.17",
         "rasuvaeff/property-testing-testo": "^1.0",
         "rasuvaeff/rector-named-literals": "^1.0",
-        "rasuvaeff/webhooks-testing": "^0.1",
+        "rasuvaeff/webhooks-testing": "^0.2",
         "rector/rector": "^2.9.2",
         "roave/backward-compatibility-check": "^8.0",
         "testo/bridge-infection": "^0.1.6",

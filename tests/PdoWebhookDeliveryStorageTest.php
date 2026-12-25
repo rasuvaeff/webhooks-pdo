@@ -123,6 +123,60 @@ final class PdoWebhookDeliveryStorageTest
         Assert::same($pdo->query('SELECT attempts, last_attempt_at, last_error FROM webhook_deliveries')->fetch(\PDO::FETCH_NUM), [1, '2026-01-01 01:00:00', 'HTTP 503']);
     }
 
+    /**
+     * MySQL counts the rows an UPDATE changed, not the rows it matched. The
+     * same copy saved twice changes nothing the second time and still landed,
+     * so the count alone would answer `false`: the lease is looked up then,
+     * and only then.
+     */
+    public function onMysqlASaveThatChangesNothingStillLandsWhileTheLeaseHolds(): void
+    {
+        $pdo = $this->database('mysql');
+        $storage = new PdoWebhookDeliveryStorage($pdo);
+        $pdo->exec("INSERT INTO webhook_deliveries (id, status, event_id, event_type, endpoint_url, created_at, attempts) VALUES ('d-1', 'pending', 'evt-1', 'order.created', 'https://example.com/hook', '2026-01-01 00:00:00', 0)");
+        $claimed = $storage->claimReady($this->now(), [], 5)[0];
+        $attempted = $claimed->withAttempt($this->now(), 'HTTP 503');
+
+        $pdo->prepared = [];
+        Assert::true($storage->save($attempted));
+        // the row changed: the count answered, nothing was looked up
+        Assert::same(\count($pdo->preparedWith('SELECT')), 0);
+
+        Assert::true($storage->save($attempted));
+        Assert::same($pdo->preparedWith('SELECT'), ['SELECT 1 FROM `webhook_deliveries` WHERE id = ? AND claimed_by = ?']);
+
+        // the lease is gone: nothing changes and nothing is found
+        $pdo->exec("UPDATE webhook_deliveries SET claimed_by = 'another', claimed_at = '2026-01-01 02:00:00'");
+        Assert::false($storage->save($attempted));
+        Assert::false($storage->save($claimed->withAttempt($this->now(), 'late')));
+        Assert::same($pdo->query('SELECT last_error FROM webhook_deliveries')->fetchColumn(), 'HTTP 503');
+    }
+
+    /**
+     * Every write says whether it landed: a row was written, or the storage
+     * dropped the write.
+     */
+    public function everyWriteAnswersWhetherItLanded(): void
+    {
+        $pdo = $this->database();
+        $storage = new PdoWebhookDeliveryStorage($pdo);
+
+        Assert::true($storage->save($this->delivery('d-1')));
+        Assert::true($storage->save($this->delivery('d-2')));
+        // a copy without a token is always written, also over a stored delivery
+        Assert::true($storage->save($this->delivery('d-1')));
+        // a copy under a lease nobody holds, for a delivery nobody stored
+        Assert::false($storage->save($this->delivery('d-ghost')->withClaimToken('no-such-lease')));
+        Assert::false($storage->save($this->delivery('d-1')->withClaimToken('no-such-lease')));
+
+        Assert::true($storage->markDelivered($this->delivery('d-1')));
+        Assert::false($storage->markDelivered($this->delivery('d-1')));
+        Assert::false($storage->markFailed($this->delivery('d-1')));
+        Assert::true($storage->markFailed($this->delivery('d-2')));
+        Assert::false($storage->markFailed($this->delivery('d-ghost')));
+        Assert::false($storage->markDelivered($this->delivery('d-ghost')));
+    }
+
     public function outcomesAndTheReleaseAreOneGuardedUpdateEach(): void
     {
         $pdo = $this->database();

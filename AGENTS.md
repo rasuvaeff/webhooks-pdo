@@ -38,6 +38,13 @@ must pass live in `rasuvaeff/webhooks-testing`.
    `save()`, `markDelivered()`, `markFailed()` and `releaseClaim()` add
    `claimed_by = ?` for a copy that carries a token, and the delivery id is in
    every `WHERE`. `tests/StorageContractTest.php` fails when this breaks.
+   All four answer whether the write landed. `markDelivered()` and
+   `markFailed()` take it from the row count — the status always changes, so a
+   matched row is a changed row. `save()` cannot: MySQL and MariaDB count
+   changed rows, and the same copy saved twice changes nothing. When the count
+   is zero it looks the lease up (`holdsLease()`); do not drop that query, the
+   `mysql` and `mariadb` legs of `database-integration` fail without it and
+   SQLite and PostgreSQL do not.
 5. **Preserve the public contract.** Update README + tests with any API change.
 
 ## Commands

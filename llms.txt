@@ -52,7 +52,8 @@ $deliveries = new PdoWebhookDeliveryStorage($pdo, table: 'webhook_deliveries');
 $deliveries->save($delivery);                                  // insert, or update everything but id and status
 $policy = WebhookRetryPolicy::exponential();
 $claimed = $deliveries->claimReady($now, $policy->readyThresholds($now), $policy->getMaxAttempts(), leaseSeconds: 300, limit: 100);
-$deliveries->markDelivered($claimed[0]->withAttempt($now));    // or markFailed()
+$deliveries->markDelivered($claimed[0]->withAttempt($now));    // or markFailed(); bool, like save() and releaseClaim():
+                                                              // false = the lease was taken over, nothing was written
 $deliveries->save($attempted); $deliveries->releaseClaim($attempted); // keep the attempt, give the lease back
 $deliveries->findPending(100);                                 // diagnostics only
 $deliveries->getById($id);
