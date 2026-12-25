@@ -1,0 +1,72 @@
+# rasuvaeff/webhooks-pdo
+
+PDO storages for `rasuvaeff/webhooks`: the delivery queue and the nonces of
+the replay guard. SQLite, MySQL, MariaDB, PostgreSQL. No framework, no
+database abstraction layer.
+
+## Install
+
+```bash
+composer require rasuvaeff/webhooks-pdo
+```
+
+## Rules
+
+- Namespace `Rasuvaeff\WebhooksPdo`. Requires `ext-pdo`, `psr/clock`,
+  `rasuvaeff/webhooks` ^0.1.
+- The connection must use `PDO::ERRMODE_EXCEPTION`; the constructors throw
+  `InvalidArgumentException` otherwise.
+- The package runs no migrations: take the DDL from `WebhookSchema`. Tables
+  are compatible with `rasuvaeff/yii3-webhooks-db` in both directions.
+- On MySQL/MariaDB the key columns (`id`, `nonce`) are `varbinary`, so keys
+  are compared byte for byte. Tables created by `yii3-webhooks-db` have
+  `varchar` keys that ignore case: `ALTER TABLE ... MODIFY id varbinary(32)
+  NOT NULL` / `MODIFY nonce varbinary(255) NOT NULL`.
+- Workers take deliveries with `claimReady()`, never with `findPending()`.
+- A claimed delivery stays `pending`; every claimed copy carries a token and
+  its writes are dropped once another worker holds the lease.
+- The storages never commit or roll back the caller's transaction and change
+  no connection attribute. On SQLite `claimReady()` uses `BEGIN IMMEDIATE`
+  unless a transaction is open; set `PDO::ATTR_TIMEOUT`.
+- Nothing is deleted automatically: call `deleteOlderThan()` on both storages
+  on a schedule.
+- Table names are configuration, validated as `name` or `schema.name`; never
+  build them from user input.
+
+## API
+
+```php
+use Rasuvaeff\Webhooks\ReplayGuard;
+use Rasuvaeff\Webhooks\WebhookDeliveryStatus;
+use Rasuvaeff\Webhooks\WebhookRetryPolicy;
+use Rasuvaeff\WebhooksPdo\PdoNonceStorage;
+use Rasuvaeff\WebhooksPdo\PdoWebhookDeliveryStorage;
+use Rasuvaeff\WebhooksPdo\WebhookSchema;
+
+WebhookSchema::create($pdo);                                   // both tables + indexes, once
+WebhookSchema::forDriver('pgsql', 'app.deliveries', 'app.nonces'); // list<string> of DDL: sqlite | mysql | pgsql
+WebhookSchema::forConnection($pdo);                            // list<string> for the connection's database
+
+$deliveries = new PdoWebhookDeliveryStorage($pdo, table: 'webhook_deliveries');
+$deliveries->save($delivery);                                  // insert, or update everything but id and status
+$policy = WebhookRetryPolicy::exponential();
+$claimed = $deliveries->claimReady($now, $policy->readyThresholds($now), $policy->getMaxAttempts(), leaseSeconds: 300, limit: 100);
+$deliveries->markDelivered($claimed[0]->withAttempt($now));    // or markFailed()
+$deliveries->save($attempted); $deliveries->releaseClaim($attempted); // keep the attempt, give the lease back
+$deliveries->findPending(100);                                 // diagnostics only
+$deliveries->getById($id);
+$deliveries->deleteOlderThan($now->modify('-30 days'));        // finished ones; or pass WebhookDeliveryStatus values
+
+$nonces = new PdoNonceStorage($pdo, $clock, table: 'webhook_nonces');
+$nonces->add($nonce);                                          // true when new, false when seen
+$nonces->has($nonce);
+$nonces->deleteOlderThan($now->modify('-1 hour'));             // keep older than the verifier's tolerance
+$guard = new ReplayGuard($nonces);
+```
+
+## Exceptions
+
+- `InvalidArgumentException`: bad constructor arguments.
+- `Rasuvaeff\WebhooksPdo\Exception\InvalidDeliveryRowException`
+  (`UnexpectedValueException`): a corrupt row.
+- `PDOException`: database errors.
