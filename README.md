@@ -109,6 +109,14 @@ it, releases it, or the lease runs out — then another worker may claim it, and
 the late worker's writes change nothing: every write of a claimed copy carries
 its token in the `WHERE`.
 
+`save()`, `markDelivered()`, `markFailed()` and `releaseClaim()` return whether
+the write landed. `false` means the storage dropped it — the lease was taken
+over, or the delivery is no longer pending — and is worth a warning in the
+worker's log: the receiver may get that webhook twice. The answer does not
+depend on the database: MySQL and MariaDB count the rows an `UPDATE` changed,
+not the ones it matched, so for a `save()` that changes nothing the storage
+looks the lease up instead of trusting the count.
+
 ### Transactions
 
 The storages never end a transaction of the caller.

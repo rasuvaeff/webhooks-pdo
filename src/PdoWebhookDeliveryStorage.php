@@ -100,7 +100,7 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
      * another worker's, was released, or the delivery was finished.
      */
     #[\Override]
-    public function save(WebhookDelivery $delivery): void
+    public function save(WebhookDelivery $delivery): bool
     {
         $token = $delivery->getClaimToken();
         $saved = [
@@ -114,12 +114,15 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
         ];
 
         if ($token !== null) {
-            $this->run(
+            $changed = $this->run(
                 sprintf('UPDATE %s SET %s WHERE id = ? AND claimed_by = ?', $this->table, $this->assignments(self::SAVED_COLUMNS)),
                 [...$saved, $delivery->getId(), $token],
             );
 
-            return;
+            // MySQL and MariaDB count the rows an UPDATE changed, not the ones
+            // it matched: the same copy saved twice changes nothing and still
+            // landed. Only then is the lease looked up.
+            return $changed > 0 || $this->holdsLease($delivery->getId(), $token);
         }
 
         $columns = [...self::IDENTITY_COLUMNS, ...self::SAVED_COLUMNS];
@@ -134,6 +137,16 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
             ),
             [$delivery->getId(), $delivery->getStatus()->value, ...$saved],
         );
+
+        return true;
+    }
+
+    private function holdsLease(string $id, string $token): bool
+    {
+        $statement = $this->pdo->prepare(sprintf('SELECT 1 FROM %s WHERE id = ? AND claimed_by = ?', $this->table));
+        $statement->execute([$id, $token]);
+
+        return $statement->fetchColumn() !== false;
     }
 
     #[\Override]
@@ -241,15 +254,15 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
     }
 
     #[\Override]
-    public function markDelivered(WebhookDelivery $delivery): void
+    public function markDelivered(WebhookDelivery $delivery): bool
     {
-        $this->finish($delivery, WebhookDeliveryStatus::Delivered);
+        return $this->finish($delivery, WebhookDeliveryStatus::Delivered);
     }
 
     #[\Override]
-    public function markFailed(WebhookDelivery $delivery): void
+    public function markFailed(WebhookDelivery $delivery): bool
     {
-        $this->finish($delivery, WebhookDeliveryStatus::Failed);
+        return $this->finish($delivery, WebhookDeliveryStatus::Failed);
     }
 
     #[\Override]
@@ -282,11 +295,13 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
      * carries, and no lease — a lease over a finished delivery would only
      * keep it looking busy.
      */
-    private function finish(WebhookDelivery $delivery, WebhookDeliveryStatus $status): void
+    private function finish(WebhookDelivery $delivery, WebhookDeliveryStatus $status): bool
     {
         [$lease, $parameters] = $this->lease($delivery);
 
-        $this->run(
+        // the status goes from pending to a final one, so a matched row is
+        // always a changed row: the count answers on every database
+        return $this->run(
             sprintf(
                 'UPDATE %s SET status = ?, claimed_at = NULL, claimed_by = NULL, attempts = ?, last_attempt_at = ?, last_error = ?'
                 . ' WHERE id = ? AND status = ?%s',
@@ -302,7 +317,7 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
                 WebhookDeliveryStatus::Pending->value,
                 ...$parameters,
             ],
-        );
+        ) > 0;
     }
 
     /**

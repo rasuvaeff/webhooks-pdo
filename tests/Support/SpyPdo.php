@@ -28,7 +28,7 @@ final class SpyPdo extends \PDO
     ) {
         parent::__construct('sqlite::memory:');
 
-        $this->setAttribute(\PDO::ATTR_STATEMENT_CLASS, [SpyStatement::class, [$driver === 'mysql']]);
+        $this->setAttribute(\PDO::ATTR_STATEMENT_CLASS, [SpyStatement::class, [$driver === 'mysql', $this]]);
     }
 
     #[\Override]
