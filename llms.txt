@@ -13,7 +13,7 @@ composer require rasuvaeff/webhooks-pdo
 ## Rules
 
 - Namespace `Rasuvaeff\WebhooksPdo`. Requires `ext-pdo`, `psr/clock`,
-  `rasuvaeff/webhooks` ^0.1.
+  `rasuvaeff/webhooks` ^1.0.
 - Inside a framework pass the PDO object of the connection the application writes through (`Connection::getNativeConnection()` in Doctrine DBAL, `DB::connection()->getPdo()` in Laravel). The storage keeps that object; a framework replaces it on reconnect, so in a long-lived process build the storage per job/request (`scoped()` in Laravel), not as a singleton.
 - The connection must use `PDO::ERRMODE_EXCEPTION`; the constructors throw
   `InvalidArgumentException` otherwise.
