@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Tests:** a deterministic simulation of three workers on one SQLite table: leases that run out during a delivery, crashes, retries.
+
 ## 0.2.0 — 2026-12-25
 
 - **Breaking: needs `rasuvaeff/webhooks` ^1.0.** `save()`, `markDelivered()` and `markFailed()` of `PdoWebhookDeliveryStorage` return `bool`: whether the write landed. On MySQL and MariaDB a `save()` that changes nothing still answers `true` while the lease holds — those servers count changed rows, not matched ones, so the storage looks the lease up in that case.
