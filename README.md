@@ -101,8 +101,10 @@ ALTER TABLE webhook_nonces MODIFY nonce varbinary(255) NOT NULL;
 `claimReady()` selects candidates, writes a lease on those that are still
 claimable, and reads back what its token marks. The `UPDATE` repeats the
 whole condition, so two workers never get the same delivery. When a rival
-took every candidate, the selection is repeated, up to five times: an empty
-answer means nothing was ready.
+took every candidate, the selection is repeated, up to 100 times: an empty
+answer means nothing was ready. Inside your own transaction it is repeated up to
+five times, because under REPEATABLE READ the transaction keeps seeing the same
+rows: there an empty answer may also mean that rivals were faster.
 
 A claimed delivery stays `pending`. Its lease ends when the worker finishes
 it, releases it, or the lease runs out — then another worker may claim it, and
@@ -165,9 +167,13 @@ ones, `Delivered` and `Failed`.
 
 | Exception | When |
 |---|---|
-| `InvalidArgumentException` | invalid table name, unsupported driver, a connection that does not throw on errors |
+| `InvalidArgumentException` | invalid table name, unsupported driver, a connection that does not throw on errors, an id, event, URL or nonce with a NUL byte on PostgreSQL |
 | `Exception\InvalidDeliveryRowException` | a row of the table does not describe a delivery |
-| `PDOException` | everything the database reports |
+| `PDOException` | everything the database reports, and a statement the driver refused without an error |
+
+An error text never causes one: it is made to fit the column. On PostgreSQL,
+MySQL and MariaDB what is not valid UTF-8 becomes U+FFFD, on PostgreSQL a NUL
+byte too, and on MySQL and MariaDB the text ends at 65,535 bytes.
 
 ## Security
 

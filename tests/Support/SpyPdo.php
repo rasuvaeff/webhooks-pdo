@@ -23,6 +23,9 @@ final class SpyPdo extends \PDO
     /** @var list<string> */
     public array $executed = [];
 
+    /** @var ?\Closure(string): void acts before a statement sent with exec() */
+    public ?\Closure $beforeExec = null;
+
     public function __construct(
         private readonly string $driver = 'sqlite',
     ) {
@@ -41,6 +44,10 @@ final class SpyPdo extends \PDO
     public function exec(string $statement): int|false
     {
         $this->executed[] = $statement;
+
+        if ($this->beforeExec instanceof \Closure) {
+            ($this->beforeExec)($statement);
+        }
 
         return parent::exec($statement);
     }

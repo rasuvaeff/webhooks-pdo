@@ -58,8 +58,7 @@ final readonly class PdoNonceStorage implements NonceStorage
     #[\Override]
     public function has(string $nonce): bool
     {
-        $statement = $this->pdo->prepare(sprintf('SELECT 1 FROM %s WHERE nonce = ?', $this->table));
-        $statement->execute([$nonce]);
+        $statement = $this->execute(sprintf('SELECT 1 FROM %s WHERE nonce = ?', $this->table), [$nonce]);
 
         return $statement->fetchColumn() !== false;
     }
@@ -67,14 +66,14 @@ final readonly class PdoNonceStorage implements NonceStorage
     #[\Override]
     public function add(string $nonce): bool
     {
-        $statement = $this->pdo->prepare(rtrim(sprintf(
+        $insert = rtrim(sprintf(
             'INSERT INTO %s (nonce, created_at) VALUES (?, ?) %s',
             $this->table,
             $this->dialect->unlessPresentClause(),
-        )));
+        ));
 
         try {
-            $statement->execute([$nonce, $this->format($this->clock->now())]);
+            $statement = $this->execute($insert, [$nonce, $this->format($this->clock->now())]);
         } catch (\PDOException $failure) {
             if ($this->dialect->isDuplicateKey($failure)) {
                 return false;
@@ -94,10 +93,38 @@ final readonly class PdoNonceStorage implements NonceStorage
      */
     public function deleteOlderThan(\DateTimeImmutable $threshold): int
     {
-        $statement = $this->pdo->prepare(sprintf('DELETE FROM %s WHERE created_at < ?', $this->table));
-        $statement->execute([$this->format($threshold)]);
+        return $this->execute(sprintf('DELETE FROM %s WHERE created_at < ?', $this->table), [$this->format($threshold)])->rowCount();
+    }
 
-        return $statement->rowCount();
+    /**
+     * Prepares and executes a statement, and lets nothing pass that the
+     * database would write differently or not at all.
+     *
+     * @param list<string> $parameters
+     *
+     * @throws \InvalidArgumentException when a value has a NUL byte and the database cannot hold it
+     *
+     * @return \PDOStatement<mixed>
+     */
+    private function execute(string $sql, array $parameters): \PDOStatement
+    {
+        if (!$this->dialect->holdsNul()) {
+            foreach ($parameters as $parameter) {
+                if (str_contains($parameter, "\0")) {
+                    throw new \InvalidArgumentException('PostgreSQL cannot hold a NUL byte in a text value');
+                }
+            }
+        }
+
+        $statement = $this->pdo->prepare($sql);
+
+        // with emulated prepares pdo_pgsql answers a string that is not valid
+        // UTF-8 with false, and throws nothing under ERRMODE_EXCEPTION either
+        if (!$statement->execute($parameters)) {
+            throw new \PDOException('The driver did not execute the statement');
+        }
+
+        return $statement;
     }
 
     private function format(\DateTimeImmutable $dateTime): string

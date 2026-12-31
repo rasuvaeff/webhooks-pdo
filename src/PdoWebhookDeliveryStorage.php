@@ -63,7 +63,10 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
      * How many times {@see self::claimReady()} chooses candidates before it
      * gives up on a queue where rivals take every one of them first.
      */
-    private const int CLAIM_ROUNDS = 5;
+    private const int CLAIM_ROUNDS = 100;
+
+    /** The same inside the caller's transaction, where the snapshot may stand still. */
+    private const int CLAIM_ROUNDS_IN_A_TRANSACTION = 5;
 
     private const int TOKEN_BYTES = 16;
 
@@ -110,7 +113,7 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
             $this->mapper->format($delivery->getCreatedAt()),
             $delivery->getAttempts(),
             $this->moment($delivery->getLastAttemptAt()),
-            $delivery->getLastError(),
+            $this->errorText($delivery),
         ];
 
         if ($token !== null) {
@@ -143,8 +146,7 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
 
     private function holdsLease(string $id, string $token): bool
     {
-        $statement = $this->pdo->prepare(sprintf('SELECT 1 FROM %s WHERE id = ? AND claimed_by = ?', $this->table));
-        $statement->execute([$id, $token]);
+        $statement = $this->execute(sprintf('SELECT 1 FROM %s WHERE id = ? AND claimed_by = ?', $this->table), [$id, $token]);
 
         return $statement->fetchColumn() !== false;
     }
@@ -167,8 +169,10 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
      * that are still claimable, and reads back what the token now marks. The
      * `UPDATE` repeats the whole condition, so it decides who got a row and
      * two workers never share one. When a rival took every candidate, the
-     * selection is repeated, up to five times: an empty answer means nothing
-     * was ready, not that the race was lost.
+     * selection is repeated, up to 100 times: an empty answer means nothing
+     * was ready, not that the race was lost. Inside the caller's transaction
+     * it is repeated up to five times, and there an empty answer may mean
+     * either.
      *
      * On MySQL, MariaDB and PostgreSQL the three statements run without a
      * transaction. On SQLite, which locks the whole database, they run in a
@@ -195,8 +199,12 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
         $select = sprintf('SELECT id FROM %s WHERE %s %s LIMIT %d', $this->table, $claimable, self::QUEUE_ORDER, $limit);
         $claimedAt = $this->mapper->format($now);
 
-        $claim = function () use ($select, $claimable, $parameters, $claimedAt): array {
-            for ($round = 0; $round < self::CLAIM_ROUNDS; ++$round) {
+        // inside the caller's transaction the snapshot may never change, and
+        // repeating is pointless after a few rounds
+        $rounds = $this->pdo->inTransaction() ? self::CLAIM_ROUNDS_IN_A_TRANSACTION : self::CLAIM_ROUNDS;
+
+        $claim = function () use ($select, $claimable, $parameters, $claimedAt, $rounds): array {
+            for ($round = 0; $round < $rounds; ++$round) {
                 $ids = $this->ids($select, $parameters);
 
                 // an idle poll stops after that one SELECT
@@ -312,7 +320,7 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
                 $status->value,
                 $delivery->getAttempts(),
                 $this->moment($delivery->getLastAttemptAt()),
-                $delivery->getLastError(),
+                $this->errorText($delivery),
                 $delivery->getId(),
                 WebhookDeliveryStatus::Pending->value,
                 ...$parameters,
@@ -395,13 +403,19 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
 
         try {
             $claimed = $claim();
+            $this->pdo->exec('COMMIT');
         } catch (\Throwable $e) {
-            $this->pdo->exec('ROLLBACK');
+            // a refused COMMIT leaves the transaction open: every later write
+            // would join it and be lost with the connection
+            try {
+                $this->pdo->exec('ROLLBACK');
+            } catch (\PDOException) {
+                // the database has already ended the transaction itself; what
+                // the caller has to see is why
+            }
 
             throw $e;
         }
-
-        $this->pdo->exec('COMMIT');
 
         return $claimed;
     }
@@ -413,8 +427,7 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
      */
     private function deliveries(string $sql, array $parameters): array
     {
-        $statement = $this->pdo->prepare($sql);
-        $statement->execute($parameters);
+        $statement = $this->execute($sql, $parameters);
         $deliveries = [];
 
         /** @var mixed $row */
@@ -434,8 +447,7 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
      */
     private function ids(string $sql, array $parameters): array
     {
-        $statement = $this->pdo->prepare($sql);
-        $statement->execute($parameters);
+        $statement = $this->execute($sql, $parameters);
         $ids = [];
 
         /** @var mixed $id */
@@ -449,14 +461,44 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
     }
 
     /**
+     * Prepares and executes a statement, and lets nothing pass that the
+     * database would write differently or not at all.
+     *
+     * @param list<int|string|null> $parameters
+     *
+     * @throws \InvalidArgumentException when a value has a NUL byte and the database cannot hold it
+     *
+     * @return \PDOStatement<mixed>
+     */
+    private function execute(string $sql, array $parameters): \PDOStatement
+    {
+        if (!$this->dialect->holdsNul()) {
+            foreach ($parameters as $parameter) {
+                if (\is_string($parameter) && str_contains($parameter, "\0")) {
+                    throw new \InvalidArgumentException('PostgreSQL cannot hold a NUL byte in a text value');
+                }
+            }
+        }
+
+        $statement = $this->pdo->prepare($sql);
+
+        // with emulated prepares pdo_pgsql answers a string that is not valid
+        // UTF-8 with false, and throws nothing under ERRMODE_EXCEPTION either
+        if (!$statement->execute($parameters)) {
+            throw new \PDOException('The driver did not execute the statement');
+        }
+
+        return $statement;
+    }
+
+    /**
      * Executes a statement and returns the number of rows it affected.
      *
      * @param list<int|string|null> $parameters
      */
     private function run(string $sql, array $parameters): int
     {
-        $statement = $this->pdo->prepare($sql);
-        $statement->execute($parameters);
+        $statement = $this->execute($sql, $parameters);
 
         return $statement->rowCount();
     }
@@ -475,6 +517,18 @@ final readonly class PdoWebhookDeliveryStorage implements WebhookDeliveryStorage
     private function placeholders(int $count): string
     {
         return '?' . str_repeat(', ?', $count - 1);
+    }
+
+    /**
+     * The text of the last error as the column can hold it. It often quotes
+     * what the receiver answered, and refusing it would refuse the outcome:
+     * the attempt would never count and the webhook go out for ever.
+     */
+    private function errorText(WebhookDelivery $delivery): ?string
+    {
+        $error = $delivery->getLastError();
+
+        return $error === null ? null : $this->dialect->storableText($error);
     }
 
     private function moment(?DateTimeImmutable $moment): ?string
