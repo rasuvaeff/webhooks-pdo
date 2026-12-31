@@ -48,6 +48,18 @@ final readonly class SqliteDialect implements Dialect
         return false;
     }
 
+    #[\Override]
+    public function holdsNul(): bool
+    {
+        return true;
+    }
+
+    #[\Override]
+    public function storableText(string $text): string
+    {
+        return $text;
+    }
+
     /**
      * A deferred transaction that reads and then writes cannot wait for
      * another writer: SQLite fails it at once, whatever the busy timeout.

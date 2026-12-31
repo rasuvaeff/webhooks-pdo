@@ -49,6 +49,18 @@ final readonly class PgsqlDialect implements Dialect
     }
 
     #[\Override]
+    public function holdsNul(): bool
+    {
+        return false;
+    }
+
+    #[\Override]
+    public function storableText(string $text): string
+    {
+        return str_replace("\0", "\u{FFFD}", Utf8::valid($text));
+    }
+
+    #[\Override]
     public function writeLockBegin(): ?string
     {
         return null;

@@ -41,6 +41,19 @@ interface Dialect
     public function isDuplicateKey(\PDOException $failure): bool;
 
     /**
+     * Whether a text value keeps a NUL byte. libpq takes a parameter as a
+     * C string, so PostgreSQL would store what comes before the byte and
+     * report success.
+     */
+    public function holdsNul(): bool;
+
+    /**
+     * A free text made to fit the `last_error` column: what the database
+     * would refuse is replaced or cut off.
+     */
+    public function storableText(string $text): string;
+
+    /**
      * The statement that opens a transaction holding the write lock from its
      * first moment, for a database that locks as a whole; null where rows are
      * locked one by one and a claim needs no transaction.

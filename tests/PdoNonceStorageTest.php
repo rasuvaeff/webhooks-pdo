@@ -6,6 +6,7 @@ namespace Rasuvaeff\WebhooksPdo\Tests;
 
 use Rasuvaeff\WebhooksPdo\PdoNonceStorage;
 use Rasuvaeff\WebhooksPdo\Tests\Support\FixedClock;
+use Rasuvaeff\WebhooksPdo\Tests\Support\SilentStatement;
 use Rasuvaeff\WebhooksPdo\Tests\Support\SpyPdo;
 use Rasuvaeff\WebhooksPdo\WebhookSchema;
 use Testo\Assert;
@@ -98,6 +99,44 @@ final class PdoNonceStorageTest
         } catch (\PDOException $e) {
             Assert::string($e->getMessage())->contains('no such table');
         }
+    }
+
+    /**
+     * Cut at the byte, `n\0b` would be refused as a replay of `n\0a`.
+     */
+    public function postgresqlRefusesANulByte(): void
+    {
+        $storage = new PdoNonceStorage($this->database('pgsql'), new FixedClock());
+
+        foreach ([static fn(): bool => $storage->add("n\0a"), static fn(): bool => $storage->has("n\0a")] as $call) {
+            try {
+                $call();
+                Assert::fail('The nonce would be cut at the NUL byte');
+            } catch (\InvalidArgumentException $e) {
+                Assert::same($e->getMessage(), 'PostgreSQL cannot hold a NUL byte in a text value');
+            }
+        }
+    }
+
+    public function otherDatabasesKeepANulByte(): void
+    {
+        $storage = new PdoNonceStorage($this->database(), new FixedClock());
+
+        Assert::true($storage->add("n\0a"));
+        Assert::true($storage->add("n\0b"));
+    }
+
+    /**
+     * Read as "already there", a refused insert would reject a first request.
+     */
+    public function aStatementTheDriverSilentlyRefusedIsAnError(): void
+    {
+        $pdo = $this->database('pgsql');
+        $pdo->setAttribute(\PDO::ATTR_STATEMENT_CLASS, [SilentStatement::class]);
+
+        Expect::exception(\PDOException::class)->withMessage('The driver did not execute the statement');
+
+        (new PdoNonceStorage($pdo, new FixedClock()))->add("n-\xFF");
     }
 
     /**

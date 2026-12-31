@@ -97,7 +97,17 @@ make release-check
   the row is locked, so a worker that lost the race stamps nothing.
 - **The claim repeats its selection** (`CLAIM_ROUNDS`) when a rival took
   every candidate. An empty answer must mean "nothing is ready": a worker
-  that loops until empty would otherwise stop on a non-empty queue.
+  that loops until empty would otherwise stop on a non-empty queue. Inside the
+  caller's transaction the limit is `CLAIM_ROUNDS_IN_A_TRANSACTION`: under
+  REPEATABLE READ the snapshot never changes, so do not make the loop endless.
+- **Every statement goes through `execute()`.** It throws when the driver
+  answers `false` (pdo_pgsql with emulated prepares does so without an error)
+  and refuses a NUL byte where the database would cut the value
+  (`Dialect::holdsNul()`).
+- **`last_error` is repaired, never refused** (`Dialect::storableText()`). A
+  refused outcome does not count the attempt, and the webhook goes out for ever.
+- **Cleanup never replaces the failure**, and `COMMIT` is inside the `try`:
+  SQLite leaves the transaction open when it refuses one.
 - **On server databases a claim opens no transaction**: three statements,
   each atomic. On SQLite it runs in `BEGIN IMMEDIATE` unless the caller has a
   transaction: a deferred transaction that reads and then writes fails at

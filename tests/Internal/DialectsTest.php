@@ -58,6 +58,8 @@ final class DialectsTest
         Assert::same($dialect->unlessPresentClause(), 'ON CONFLICT ("nonce") DO NOTHING');
         Assert::false($dialect->isDuplicateKey(self::failure('23000', 19)));
         Assert::same($dialect->writeLockBegin(), 'BEGIN IMMEDIATE');
+        Assert::true($dialect->holdsNul());
+        Assert::same($dialect->storableText("a\0\xFF"), "a\0\xFF");
     }
 
     public function mysqlSpeaksMysql(): void
@@ -73,6 +75,10 @@ final class DialectsTest
         Assert::false($dialect->isDuplicateKey(self::failure('23000', 1048)));
         Assert::false($dialect->isDuplicateKey(new \PDOException('no details')));
         Assert::null($dialect->writeLockBegin());
+        Assert::true($dialect->holdsNul());
+        Assert::same($dialect->storableText("a\0\xFF"), "a\0\u{FFFD}");
+        Assert::same($dialect->storableText(str_repeat('x', 65_535)), str_repeat('x', 65_535));
+        Assert::same($dialect->storableText(str_repeat('x', 65_534) . 'я'), str_repeat('x', 65_534));
     }
 
     public function pgsqlSpeaksPostgresql(): void
@@ -86,6 +92,9 @@ final class DialectsTest
         Assert::same($dialect->unlessPresentClause(), 'ON CONFLICT ("nonce") DO NOTHING');
         Assert::false($dialect->isDuplicateKey(self::failure('23505', 7)));
         Assert::null($dialect->writeLockBegin());
+        Assert::false($dialect->holdsNul());
+        Assert::same($dialect->storableText("a\0\xFF"), "a\u{FFFD}\u{FFFD}");
+        Assert::same(\strlen($dialect->storableText(str_repeat('x', 70_000))), 70_000);
     }
 
     public function sqliteSchemaNamesTheDatabaseOnTheIndex(): void

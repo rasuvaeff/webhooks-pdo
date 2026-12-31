@@ -233,6 +233,32 @@ final class DatabaseIntegrationTest
         return [$lines, $busy];
     }
 
+    /**
+     * A receiver's answer quoted in the error may hold anything; the outcome
+     * has to land all the same.
+     */
+    #[DataProvider('awkwardErrorProvider')]
+    public function anOutcomeLandsWhateverTheErrorTextHolds(string $error): void
+    {
+        $storage = new PdoWebhookDeliveryStorage(TestDatabase::fresh());
+        $storage->save($this->delivery('d-1'));
+        $claimed = $storage->claimReady($this->now(), [], 5)[0]->withAttempt($this->now(), $error);
+
+        Assert::true($storage->save($claimed));
+        Assert::true($storage->markFailed($claimed));
+        Assert::string((string) $storage->getById('d-1')?->getLastError())->contains('HTTP 500');
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function awkwardErrorProvider(): iterable
+    {
+        yield 'a character cut in half' => ["HTTP 500: \xD0"];
+        yield 'longer than a text column of MySQL' => ['HTTP 500: ' . str_repeat('я', 40_000)];
+        yield 'a NUL byte' => ["HTTP 500: a\0b"];
+    }
+
     private function delivery(string $id): WebhookDelivery
     {
         return new WebhookDelivery(

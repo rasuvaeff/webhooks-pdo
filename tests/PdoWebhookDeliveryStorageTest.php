@@ -8,6 +8,7 @@ use Rasuvaeff\Webhooks\WebhookDelivery;
 use Rasuvaeff\Webhooks\WebhookDeliveryStatus;
 use Rasuvaeff\WebhooksPdo\Exception\InvalidDeliveryRowException;
 use Rasuvaeff\WebhooksPdo\PdoWebhookDeliveryStorage;
+use Rasuvaeff\WebhooksPdo\Tests\Support\SilentStatement;
 use Rasuvaeff\WebhooksPdo\Tests\Support\SpyPdo;
 use Rasuvaeff\WebhooksPdo\WebhookSchema;
 use Testo\Assert;
@@ -373,16 +374,127 @@ final class PdoWebhookDeliveryStorageTest
         Assert::count($pdo->preparedWith('SELECT id FROM'), 5);
     }
 
-    public function aClaimGivesUpAfterFiveLostRounds(): void
+    public function aClaimOutlastsManyRivalsButNotForEver(): void
+    {
+        $pdo = $this->database('pgsql');
+        $storage = new PdoWebhookDeliveryStorage($pdo);
+        $this->saveMany($storage, 300);
+        $this->letARivalTakeTheHead($pdo, times: 99);
+
+        Assert::count($storage->claimReady($this->now(), [], 5, 300, 1), 1);
+
+        $this->letARivalTakeTheHead($pdo, times: 200);
+        $pdo->prepared = [];
+
+        Assert::same($storage->claimReady($this->now(), [], 5, 300, 1), []);
+        Assert::count($pdo->preparedWith('SELECT id FROM'), 100);
+    }
+
+    /**
+     * Under REPEATABLE READ the snapshot of the caller's transaction shows the
+     * same rows in every round.
+     */
+    public function insideTheCallersTransactionAClaimGivesUpAfterFiveLostRounds(): void
     {
         $pdo = $this->database('pgsql');
         $storage = new PdoWebhookDeliveryStorage($pdo);
         $this->saveMany($storage, 10);
         $this->letARivalTakeTheHead($pdo, times: 5);
+        $pdo->beginTransaction();
 
         Assert::same($storage->claimReady($this->now(), [], 5, 300, 1), []);
         Assert::count($pdo->preparedWith('SELECT id FROM'), 5);
-        Assert::same((int) $pdo->query('SELECT COUNT(*) FROM webhook_deliveries WHERE claimed_by IS NULL')->fetchColumn(), 5);
+        $pdo->rollBack();
+    }
+
+    /**
+     * SQLite refuses a COMMIT while another connection reads and leaves the
+     * transaction open. Everything the process wrote afterwards was lost.
+     */
+    public function aRefusedCommitLeavesNoTransactionOpen(): void
+    {
+        $file = sys_get_temp_dir() . '/webhooks-pdo-commit-' . getmypid() . '.sqlite';
+        @unlink($file);
+        $pdo = new \PDO('sqlite:' . $file, null, null, [\PDO::ATTR_TIMEOUT => 0]);
+        WebhookSchema::create($pdo);
+        $storage = new PdoWebhookDeliveryStorage($pdo);
+        $storage->save($this->delivery('d-1'));
+        $reader = new \PDO('sqlite:' . $file);
+        $open = $reader->query('SELECT id FROM webhook_deliveries');
+        $open->fetch();
+
+        try {
+            $storage->claimReady($this->now(), [], 5);
+            Assert::fail('The commit must be refused');
+        } catch (\PDOException $e) {
+            Assert::string($e->getMessage())->contains('locked');
+        }
+
+        $open->closeCursor();
+        $storage->save($this->delivery('d-2'));
+
+        Assert::same((int) $reader->query('SELECT COUNT(*) FROM webhook_deliveries')->fetchColumn(), 2);
+        unlink($file);
+    }
+
+    public function aFailedRollbackDoesNotReplaceTheFailure(): void
+    {
+        $pdo = $this->database();
+        $storage = new PdoWebhookDeliveryStorage($pdo);
+        $pdo->before = static function (): void {
+            throw new \PDOException('database or disk is full');
+        };
+        $pdo->beforeExec = static function (string $sql): void {
+            if ($sql === 'ROLLBACK') {
+                throw new \PDOException('cannot rollback - no transaction is active');
+            }
+        };
+
+        Expect::exception(\PDOException::class)->withMessage('database or disk is full');
+
+        $storage->claimReady($this->now(), [], 5);
+    }
+
+    public function postgresqlRefusesANulByteInEveryValueButTheError(): void
+    {
+        $storage = new PdoWebhookDeliveryStorage($this->database('pgsql'));
+
+        try {
+            $storage->save($this->delivery("d\0-1"));
+            Assert::fail('The value would be cut at the NUL byte');
+        } catch (\InvalidArgumentException $e) {
+            Assert::same($e->getMessage(), 'PostgreSQL cannot hold a NUL byte in a text value');
+        }
+
+        $storage->save($this->delivery('d-1')->withAttempt($this->now(), "a\0b"));
+
+        Assert::same($storage->getById('d-1')?->getLastError(), "a\u{FFFD}b");
+    }
+
+    /**
+     * The receiver's answer quoted in the error must not refuse the outcome.
+     */
+    public function anErrorTextTheDatabaseCannotHoldIsRepaired(): void
+    {
+        $storage = new PdoWebhookDeliveryStorage($this->database('pgsql'));
+        $storage->save($this->delivery('d-1'));
+        $claimed = $storage->claimReady($this->now(), [], 5)[0]->withAttempt($this->now(), "cut \xD0");
+
+        Assert::true($storage->save($claimed));
+        Assert::same($storage->getById('d-1')?->getLastError(), "cut \u{FFFD}");
+        Assert::true($storage->markFailed($claimed));
+        Assert::same($storage->getById('d-1')?->getLastError(), "cut \u{FFFD}");
+    }
+
+    public function aStatementTheDriverSilentlyRefusedIsAnError(): void
+    {
+        $pdo = $this->database();
+        $storage = new PdoWebhookDeliveryStorage($pdo);
+        $pdo->setAttribute(\PDO::ATTR_STATEMENT_CLASS, [SilentStatement::class]);
+
+        Expect::exception(\PDOException::class)->withMessage('The driver did not execute the statement');
+
+        $storage->save($this->delivery('d-1'));
     }
 
     public function aClaimKeepsWhatItWonWhenARivalTookOnlyAPart(): void

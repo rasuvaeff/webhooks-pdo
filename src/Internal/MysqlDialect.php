@@ -20,6 +20,9 @@ final readonly class MysqlDialect implements Dialect
 {
     private const int DUPLICATE_ENTRY = 1062;
 
+    /** What a `text` column holds. */
+    private const int TEXT_BYTES = 65_535;
+
     #[\Override]
     public function quote(string $identifier): string
     {
@@ -66,6 +69,18 @@ final readonly class MysqlDialect implements Dialect
     public function isDuplicateKey(\PDOException $failure): bool
     {
         return ($failure->errorInfo[1] ?? null) === self::DUPLICATE_ENTRY;
+    }
+
+    #[\Override]
+    public function holdsNul(): bool
+    {
+        return true;
+    }
+
+    #[\Override]
+    public function storableText(string $text): string
+    {
+        return Utf8::cut(Utf8::valid($text), self::TEXT_BYTES);
     }
 
     #[\Override]

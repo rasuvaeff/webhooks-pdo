@@ -68,7 +68,9 @@ $guard = new ReplayGuard($nonces);
 
 ## Exceptions
 
-- `InvalidArgumentException`: bad constructor arguments.
+- `InvalidArgumentException`: bad constructor arguments; on PostgreSQL also an
+  id, event, URL or nonce with a NUL byte (it would be cut there).
 - `Rasuvaeff\WebhooksPdo\Exception\InvalidDeliveryRowException`
   (`UnexpectedValueException`): a corrupt row.
-- `PDOException`: database errors.
+- `PDOException`: database errors. An error text never causes one: invalid UTF-8
+  is replaced, and MySQL/MariaDB get at most 65,535 bytes.
